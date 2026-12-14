@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5ef">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>MoneyTracker</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main id="gate" class="gate">
+    <section class="gate-card">
+      <div class="brand"><img src="./icons/icon-192.png" alt=""><span>MoneyTracker</span></div>
+      <h1 id="gate-title">Opening your tracker…</h1>
+      <p id="gate-description" class="muted" aria-live="polite"></p>
+      <form id="gate-form" hidden></form>
+    </section>
+  </main>
+  <div id="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="./icons/icon-192.png" alt=""><span>MoneyTracker</span></div>
+      <nav id="navigation" aria-label="Main navigation"></nav>
+      <button class="lock-control" data-action="lock">Lock app</button>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

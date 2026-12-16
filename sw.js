@@ -1,15 +1,17 @@
 const base = new URL(self.registration.scope);
 const prefix = "moneytracker:" + base.pathname + ":";
-const version = prefix + "1";
+const version = prefix + "2";
 const assets = [
-  "./", "./index.html", "./styles.css", "./app.js", "./ledger.js", "./vault.js",
+  "./index.html?v=2", "./styles.css?v=2", "./app.js?v=2", "./ledger.js?v=2", "./vault.js?v=2",
   "./manifest.webmanifest", "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"
 ].map(path => new URL(path, base).href);
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(version).then(cache =>
-    cache.addAll(assets.map(url => new Request(url, { cache: "reload" })))
-  ));
+  event.waitUntil((async () => {
+    const cache = await caches.open(version);
+    await cache.addAll(assets.map(url => new Request(url, { cache: "reload" })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", event => {
@@ -27,7 +29,7 @@ self.addEventListener("fetch", event => {
   if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return;
   const isAppPage = request.mode === "navigate" &&
     (url.pathname === base.pathname || url.pathname === base.pathname + "index.html");
-  const cacheKey = isAppPage ? assets[0] : url.origin + url.pathname;
+  const cacheKey = isAppPage ? assets[0] : url.href;
   if (!assets.includes(cacheKey)) return;
   event.respondWith((async () => {
     const cache = await caches.open(version);

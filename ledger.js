@@ -2,10 +2,11 @@ export const PROVIDERS = ["InstaPay", "Telda", "Apple Pay", "Other"];
 export const SOURCES = ["Cash", ...PROVIDERS];
 export const CATEGORIES = ["General", "Food", "Transport", "Shopping", "Bills", "Health", "Salary", "Gift", "Other"];
 export const WINDOW_MS = 5 * 60_000;
+export const LEDGER_VERSION = 2;
 const MAX_AMOUNT = 99_999_999_999;
 
 export function newLedger() {
-  return { version: 1, partitions: [{ id: "main", name: "Available", archived: false }], entries: [],
+  return { version: LEDGER_VERSION, partitions: [{ id: "main", name: "Available", archived: false }], entries: [],
     queue: [], providers: [...PROVIDERS] };
 }
 
@@ -14,19 +15,36 @@ export function normalizeDigits(value) {
     .replace(/٫/g, ".").replace(/٬/g, ",").replace(/[\u200e\u200f\u061c]/g, "");
 }
 
-export function amountInPiastres(input) {
+export function amountInPiastres(input, { allowZero = false } = {}) {
   const value = normalizeDigits(input.trim()).replace(/\s+/g, "");
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value)) return null;
   const [whole, fraction = ""] = value.replace(/,/g, "").split(".");
   const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  return Number.isInteger(amount) && amount > 0 && amount <= MAX_AMOUNT ? amount : null;
+  return Number.isInteger(amount) && amount >= (allowZero ? 0 : 1) && amount <= MAX_AMOUNT ? amount : null;
+}
+
+export function incomeShares(entry) {
+  if (!entry.allocations?.length) return [{ partition: entry.partition, amount: entry.amount }];
+  const remainder = entry.amount - entry.allocations.reduce((sum, share) => sum + share.amount, 0);
+  return remainder ? [...entry.allocations, { partition: "main", amount: remainder }] : entry.allocations;
+}
+
+export function budgetStatus(balance, thresholds) {
+  if (!thresholds) return null;
+  if (balance < thresholds.low) return "low";
+  return balance < thresholds.comfortable ? "okay" : "free";
 }
 
 export function balances(ledger) {
   const result = new Map(ledger.partitions.map(({ id }) => [id, 0]));
   for (const entry of ledger.entries) {
-    const id = entry.partition;
-    result.set(id, result.get(id) + (entry.direction === "in" ? entry.amount : -entry.amount));
+    if (entry.direction === "in") {
+      for (const share of incomeShares(entry)) {
+        result.set(share.partition, result.get(share.partition) + share.amount);
+      }
+      continue;
+    }
+    result.set(entry.partition, result.get(entry.partition) - entry.amount);
     if (entry.direction === "transfer") {
       result.set(entry.destination, result.get(entry.destination) + entry.amount);
     }
@@ -51,10 +69,19 @@ export function assertLedger(ledger) {
   const amount = value => Number.isSafeInteger(value) && value > 0 && value <= MAX_AMOUNT;
   const date = value => str(value, 24) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
   const unique = values => new Set(values).size === values.length;
-  valid(ledger?.version === 1);
-  valid(array(ledger.partitions, p => p && id(p.id) && str(p.name, 40) && p.name.trim() && typeof p.archived === "boolean"));
+  const nonNegative = value => value === 0 || amount(value);
+  const thresholds = value => value && nonNegative(value.low) && amount(value.comfortable) && value.low < value.comfortable;
+  valid(ledger?.version === 1 || ledger?.version === LEDGER_VERSION);
+  valid(array(ledger.partitions, p => p && id(p.id) && str(p.name, 40) && p.name.trim() && typeof p.archived === "boolean"
+    && (p.target === undefined || amount(p.target))
+    && (p.thresholds === undefined || thresholds(p.thresholds))));
   const partitionIds = ledger.partitions.map(p => p.id);
   valid(unique(partitionIds) && ledger.partitions.some(p => p.id === "main" && !p.archived));
+  const checkAllocations = entry => entry.direction === "in" && entry.partition === "main"
+    && array(entry.allocations, share => share && share.partition !== "main"
+      && partitionIds.includes(share.partition) && amount(share.amount))
+    && unique(entry.allocations.map(share => share.partition))
+    && entry.allocations.reduce((remaining, share) => remaining - share.amount, entry.amount) >= 0;
   const checkMessage = m => m && str(m.raw, 3000) && m.raw.trim() && date(m.date) && PROVIDERS.includes(m.source)
     && (m.amount === null || amount(m.amount)) && [null, "in", "out"].includes(m.direction)
     && (m.foreign === undefined || typeof m.foreign === "boolean")
@@ -64,7 +91,8 @@ export function assertLedger(ledger) {
     && (e.direction === "transfer"
       ? e.source === "Transfer" && e.partition !== e.destination && partitionIds.includes(e.destination)
       : ["in", "out"].includes(e.direction) && SOURCES.includes(e.source))
-    && (e.evidence === undefined || array(e.evidence, checkMessage))));
+    && (e.evidence === undefined || array(e.evidence, checkMessage))
+    && (e.allocations === undefined || checkAllocations(e))));
   valid(array(ledger.queue, q => q && id(q.id) && array(q.messages, checkMessage) && q.messages.length > 0));
   valid(unique(ledger.entries.map(e => e.id)) && unique(ledger.queue.map(q => q.id)));
   valid(array(ledger.providers, source => PROVIDERS.includes(source)) && unique(ledger.providers));

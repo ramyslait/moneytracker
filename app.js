@@ -1,8 +1,8 @@
 import {
   PROVIDERS, SOURCES, CATEGORIES, newLedger, amountInPiastres, balances, addEntry, assertLedger,
-  parseMessage, queuePayment, paymentCandidates
-} from "./ledger.js";
-import { openDatabase, readVault, saveVault, makeKey, encrypt, decrypt, maxBackupSize } from "./vault.js";
+  parseMessage, queuePayment, paymentCandidates, incomeShares, budgetStatus, LEDGER_VERSION
+} from "./ledger.js?v=2";
+import { openDatabase, readVault, saveVault, makeKey, encrypt, decrypt, maxBackupSize } from "./vault.js?v=2";
 
 const gate = document.querySelector("#gate");
 const gateTitle = document.querySelector("#gate-title");
@@ -17,6 +17,7 @@ const moneyFormat = new Intl.NumberFormat("en-EG", { minimumFractionDigits: 2, m
 const dateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" });
 const dateTimeFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const monthFormat = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" });
+const percentFormat = new Intl.NumberFormat("en-EG", { maximumFractionDigits: 1 });
 const pages = [
   ["home", "Overview"], ["transactions", "Transactions"], ["partitions", "Partitions"],
   ["review", "Review"], ["settings", "Settings"]
@@ -187,6 +188,7 @@ async function commit(change, newAccess = access) {
   const expectedIv = envelope.iv;
   const draft = structuredClone(ledger);
   change(draft);
+  draft.version = LEDGER_VERSION;
   assertLedger(draft);
   const sealed = await encrypt(draft, newAccess);
   if (access !== session) throw new Error("The vault locked before this change could be saved.");
@@ -221,14 +223,20 @@ function sortedEntries() {
   return [...ledger.entries].reverse().sort((first, second) => second.date.localeCompare(first.date));
 }
 
+function moneyActions() {
+  return action("Add money", "add-money", "primary", "", "plus")
+    + action("Spend money", "spend-money", "secondary", "", "out");
+}
+
 function entryRows(entries) {
   return `<ul class="entry-list">${entries.map(entry => {
     const { direction, source, amount, note, category, partition, destination, date } = entry;
     const transfer = direction === "transfer";
     const title = note || (transfer ? "Partition transfer" : category === "General"
       ? (direction === "in" ? `${source} received` : `${source} spent`) : category);
-    const details = transfer ? `${nameOf(partition)} → ${nameOf(destination)}`
-      : `${source} · ${nameOf(partition)}${note && category !== "General" ? ` · ${category}` : ""}`;
+    const route = transfer ? `${nameOf(partition)} → ${nameOf(destination)}`
+      : direction === "in" ? incomeShares(entry).map(share => nameOf(share.partition)).join(" + ") : nameOf(partition);
+    const details = transfer ? route : `${source} · ${route}${note && category !== "General" ? ` · ${category}` : ""}`;
     const amountLabel = transfer ? money(amount) : `${direction === "in" ? "+" : "−"}${money(amount)}`;
     return `<li><button type="button" class="entry" data-action="edit-entry" data-id="${escape(entry.id)}">
       <span class="entry-icon ${direction}">${icon(direction)}</span><span class="entry-text"><strong>${escape(title)}</strong>
@@ -237,20 +245,38 @@ function entryRows(entries) {
   }).join("")}</ul>`;
 }
 
+function partitionProgress(partition, balance) {
+  if (!partition.target) return "";
+  const progress = Math.max(0, balance) / partition.target * 100;
+  const percent = Math.floor(progress * 10) / 10;
+  return `<small class="goal-summary">${percentFormat.format(percent)}% saved · Target ${money(partition.target)}</small>
+    <span class="goal-track" aria-hidden="true"><span style="width:${Math.min(progress, 100)}%"></span></span>`;
+}
+
 function partitionRows(partitions, totals, full = false) {
   const active = ledger.partitions.filter(p => !p.archived);
-  return `<ul class="partition-list">${partitions.map((p, index) => `
+  const labels = { low: "Low on budget", okay: "You’re okay", free: "Free to spend" };
+  return `<ul class="partition-list">${partitions.map((p, index) => {
+    const balance = totals.get(p.id);
+    const status = budgetStatus(balance, p.thresholds);
+    return `
     <li class="partition-row">
       <button type="button" class="partition-link" data-action="edit-partition" data-id="${escape(p.id)}">
         <span class="swatch" style="--swatch:${palette[index % palette.length]}"></span>
-        <span class="partition-name"><strong>${escape(p.name)}</strong>${p.id === "main" ? "<small>Default partition</small>" : ""}</span>
-        <strong class="partition-amount">${money(totals.get(p.id))}</strong>
+        <span class="partition-name">
+          <strong class="${status ? `budget-${status}` : ""}">${escape(p.name)}</strong>
+          ${status ? `<small class="budget-status budget-${status}">${labels[status]}</small>`
+            : p.id === "main" ? "<small>Default partition</small>" : ""}
+          ${partitionProgress(p, balance)}
+        </span>
+        <strong class="partition-amount">${money(balance)}</strong>
       </button>
       ${full ? `<div class="reorder">
         <button class="icon-button" type="button" aria-label="Move ${escape(p.name)} up" data-action="up" data-id="${escape(p.id)}" ${index === 0 ? "disabled" : ""}>↑</button>
         <button class="icon-button" type="button" aria-label="Move ${escape(p.name)} down" data-action="down" data-id="${escape(p.id)}" ${index === active.length - 1 ? "disabled" : ""}>↓</button>
       </div>` : ""}
-    </li>`).join("")}</ul>`;
+    </li>`;
+  }).join("")}</ul>`;
 }
 
 function dashboard() {
@@ -263,7 +289,7 @@ function dashboard() {
   const outgoing = current.reduce((sum, entry) => sum + (entry.direction === "out" ? entry.amount : 0), 0);
   const activity = sortedEntries().slice(0, 5);
   const positive = active.reduce((sum, partition) => sum + Math.max(totals.get(partition.id), 0), 0);
-  return `${heading("Overview", monthFormat.format(new Date()), action("Add cash", "cash", "primary", "", "plus"))}
+  return `${heading("Overview", monthFormat.format(new Date()), moneyActions())}
     <div class="overview-grid">
       <section class="balance-card" aria-labelledby="total-heading">
         <div class="balance-top"><h2 id="total-heading">Total balance</h2><span class="currency">EGP</span></div>
@@ -285,7 +311,7 @@ function dashboard() {
     </div>
     ${ledger.queue.length ? `<div class="review-callout"><span>${ledger.queue.length} payment ${ledger.queue.length === 1 ? "item needs" : "items need"} review</span>${action("Open review", "page", "quiet", "review")}</div>` : ""}
     <section class="panel activity-panel"><div class="panel-heading"><h2>Recent activity</h2>${action("View all", "page", "quiet", "transactions")}</div>
-      ${activity.length ? entryRows(activity) : empty("No transactions yet", "Add a cash entry or paste a payment message to get started.", "transactions")}
+      ${activity.length ? entryRows(activity) : empty("No transactions yet", "Add money, record spending, or paste a payment message.", "transactions")}
       ${!activity.length ? `<div class="empty-actions">${action("Paste payment", "paste", "secondary", "", "review")}</div>` : ""}
     </section>`;
 }
@@ -298,7 +324,7 @@ function transactions() {
       && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to);
   });
   return `${heading("Transactions", "Cash, reviewed payments, and partition transfers.",
-    action("Paste payment", "paste") + action("Add cash", "cash", "primary", "", "plus"))}
+    moneyActions() + action("Paste payment", "paste"))}
     <section class="panel">
       <form id="filters" class="filters" aria-label="Filter transactions">
         <label>Source<select name="source">${options([["", "All sources"], ...SOURCES, "Transfer"], filters.source ?? "")}</select></label>
@@ -388,6 +414,7 @@ function openDialog(title, markup, button, callback, { danger = false, after = "
     event.preventDefault();
     runForm(form, data => submitDialog(data, event.submitter?.value, form));
   };
+  form.addEventListener("input", () => formError(form));
   return form;
 }
 
@@ -415,17 +442,128 @@ function done(message) {
   notify(message);
 }
 
-function amountField(value) {
-  return `<label>Amount in EGP<input type="text" name="amount" inputmode="decimal" placeholder="0.00"
-    maxlength="20" value="${inputAmount(value)}" required></label>`;
+function amountField(value, label = "Amount in EGP", name = "amount", { required = true } = {}) {
+  return `<label>${label}<input type="text" name="${name}" inputmode="decimal" placeholder="0.00"
+    maxlength="20" value="${inputAmount(value)}" ${required ? "required" : ""}></label>`;
 }
 
-function entryFields(entry = {}) {
+function partitionField(entry = {}) {
+  return `<label data-single-partition>Partition<select name="partition" required>${partitionOptions(entry.partition, entry.partition)}</select></label>`;
+}
+
+function allocationRow(share = {}) {
+  const destinations = ledger.partitions
+    .filter(p => p.id !== "main" && (!p.archived || p.id === share.partition))
+    .map(p => [p.id, p.name]);
+  return `<div class="allocation-row">
+    <label>Partition<select name="allocation-partition">${options([["", "Choose partition"], ...destinations], share.partition)}</select></label>
+    ${amountField(share.amount, "Amount", "allocation-amount", { required: false })}
+    <button type="button" class="icon-button" data-remove-allocation aria-label="Remove allocation">×</button>
+  </div>`;
+}
+
+function routingFields(entry = {}) {
+  const split = Boolean(entry.allocations?.length);
+  const canSplit = split || ledger.partitions.some(p => p.id !== "main" && !p.archived);
+  return `${partitionField(entry)}
+    ${canSplit ? `<div data-income-routing hidden>
+      <label class="check-label"><input name="split-income" type="checkbox" ${split ? "checked" : ""}>Split across partitions</label>
+      <fieldset class="allocation-box" aria-label="Income allocations" disabled hidden>
+        <div class="allocation-rows">${(entry.allocations ?? []).map(allocationRow).join("")}</div>
+        <button type="button" class="button secondary" data-add-allocation>${icon("plus")}Add partition</button>
+        <div class="allocation-remainder" aria-live="polite" aria-atomic="true"></div>
+      </fieldset>
+    </div>` : ""}`;
+}
+
+function enteredAllocations(data) {
+  const amounts = data.getAll("allocation-amount");
+  return data.getAll("allocation-partition").map((partition, index) => {
+    const input = amounts[index].trim();
+    return { partition, input, amount: amountInPiastres(input) };
+  }).filter(share => share.partition || share.input);
+}
+
+function readAllocations(data, total) {
+  const allocations = enteredAllocations(data);
+  if (allocations.some(share => !share.partition || !share.amount)) {
+    throw new Error("Choose a partition and enter a positive amount for each allocation.");
+  }
+  if (new Set(allocations.map(share => share.partition)).size !== allocations.length) {
+    throw new Error("Choose each partition only once.");
+  }
+  if (allocations.reduce((sum, share) => sum + share.amount, 0) > total) {
+    throw new Error("Your allocations are higher than the total. Reduce one before saving.");
+  }
+  return allocations.map(({ partition, amount }) => ({ partition, amount }));
+}
+
+function wireRouting(form, initialDirection) {
+  const routing = form.querySelector("[data-income-routing]");
+  if (!routing) return;
+  const toggle = form.elements.namedItem("split-income");
+  const single = form.querySelector("[data-single-partition]");
+  const fieldset = routing.querySelector("fieldset");
+  const rows = routing.querySelector(".allocation-rows");
+  const add = routing.querySelector("[data-add-allocation]");
+  const remainder = routing.querySelector(".allocation-remainder");
+  const selectable = new Set(ledger.partitions.filter(p => p.id !== "main" && !p.archived).map(p => p.id));
+  if (!selectable.size) add.hidden = true;
+
+  function appendRow() {
+    rows.insertAdjacentHTML("beforeend", allocationRow());
+    return rows.lastElementChild.querySelector("select");
+  }
+
+  function update() {
+    const direction = form.elements.namedItem("direction")?.value ?? initialDirection;
+    const split = direction === "in" && toggle.checked;
+    routing.hidden = direction !== "in";
+    toggle.disabled = routing.hidden;
+    single.hidden = split;
+    single.querySelector("select").disabled = split;
+    fieldset.hidden = fieldset.disabled = !split;
+    if (!split) return;
+    if (!rows.children.length && selectable.size) appendRow();
+    const activeRows = [...rows.querySelectorAll("select")].filter(select => !select.value || selectable.has(select.value));
+    add.disabled = activeRows.length >= selectable.size;
+    const data = new FormData(form);
+    const total = amountInPiastres(data.get("amount"));
+    const allocations = enteredAllocations(data);
+    const left = total - allocations.reduce((sum, share) => sum + (share.amount ?? 0), 0);
+    const over = Boolean(total && left < 0);
+    remainder.classList.toggle("over-allocated", over);
+    if (!total) remainder.textContent = "Enter the total to see what’s left.";
+    else if (allocations.some(share => share.input && !share.amount)) remainder.textContent = "Check the allocation amounts to see what’s left.";
+    else if (over) remainder.textContent = `${money(-left)} over the total`;
+    else remainder.textContent = `${money(left)} remaining for ${nameOf("main")}`;
+  }
+
+  add.addEventListener("click", () => {
+    appendRow().focus();
+    update();
+  });
+  rows.addEventListener("click", event => {
+    const remove = event.target.closest("[data-remove-allocation]");
+    if (!remove) return;
+    remove.closest(".allocation-row").remove();
+    update();
+    (rows.querySelector("select") ?? toggle).focus();
+  });
+  form.addEventListener("input", event => {
+    if (["amount", "allocation-amount"].includes(event.target.name)) update();
+  });
+  form.addEventListener("change", event => {
+    if (["split-income", "direction", "allocation-partition"].includes(event.target.name)) update();
+  });
+  update();
+}
+
+function entryFields(entry) {
   return `<div class="form-grid">${amountField(entry.amount)}
     <label>Direction<select name="direction" required>${options([["", "Choose direction"], ["out", "Money out"], ["in", "Money in"]], entry.direction ?? "")}</select></label>
-    <label>Partition<select name="partition" required>${partitionOptions(entry.partition, entry.partition)}</select></label>
     <label>Category<select name="category">${options(CATEGORIES, entry.category ?? "General")}</select></label>
-  </div>`;
+  </div>${routingFields(entry)}`;
 }
 
 function dateField(date) {
@@ -446,10 +584,17 @@ function entryFrom(data, props = {}) {
   const amount = amountInPiastres(data.get("amount"));
   if (!amount) throw new Error("Enter a positive amount with up to two decimal places.");
   const dateInput = data.get("date");
-  const date = props.date && localDateTime(new Date(props.date)) === dateInput ? props.date : parseDate(dateInput);
-  return { ...props, id: props.id ?? uid(), amount, date, partition: data.get("partition"),
-    direction: data.get("direction") ?? "transfer", category: data.get("category") ?? "General",
-    note: data.get("note").trim(), source: data.get("source") ?? props.source ?? "Cash" };
+  const date = !dateInput || (props.date && localDateTime(new Date(props.date)) === dateInput)
+    ? props.date ?? new Date().toISOString() : parseDate(dateInput);
+  const direction = data.get("direction") ?? props.direction ?? "transfer";
+  const split = direction === "in" && data.has("split-income");
+  const allocations = split ? readAllocations(data, amount) : [];
+  const entry = { ...props, id: props.id ?? uid(), amount, date,
+    partition: split ? "main" : data.get("partition"), direction, category: data.get("category") ?? "General",
+    note: (data.get("note") ?? "").trim(), source: data.get("source") ?? props.source ?? "Cash" };
+  delete entry.allocations;
+  if (allocations.length) entry.allocations = allocations;
+  return entry;
 }
 
 function replaceEntry(draft, oldEntry, entry) {
@@ -477,20 +622,35 @@ function deleteEntry(entry) {
     }, { danger: true, after: action("Cancel", "close") });
 }
 
+function quickEntry(direction) {
+  const adding = direction === "in";
+  const title = adding ? "Add money" : "Spend money";
+  const form = openDialog(title,
+    amountField(null, adding ? "Total received in EGP" : "Total spent in EGP")
+      + (adding ? routingFields() : partitionField()),
+    adding ? "Save income" : "Save spending", async data => {
+      const entry = entryFrom(data, { direction });
+      await commit(draft => addEntry(draft, entry));
+      done(adding ? "Income saved" : "Spending saved");
+    });
+  if (adding) wireRouting(form, direction);
+}
+
 function editEntry(entry) {
-  if (entry?.direction === "transfer") {
+  if (entry.direction === "transfer") {
     transfer(entry);
     return;
   }
-  const digital = entry && PROVIDERS.includes(entry.source);
-  openDialog(entry ? "Edit transaction" : "Add cash entry", `
-    ${entryFields(entry ?? { direction: "out" })}
+  const digital = PROVIDERS.includes(entry.source);
+  const form = openDialog("Edit transaction", `
+    ${entryFields(entry)}
     ${digital ? `<label>Payment source<select name="source">${options(PROVIDERS, entry.source)}</select></label>` : ""}
-    ${dateField(entry?.date)}${noteField(entry?.note)}`, entry ? "Save changes" : "Save cash entry", async data => {
+    ${dateField(entry.date)}${noteField(entry.note)}`, "Save changes", async data => {
     const next = entryFrom(data, entry);
     await commit(draft => replaceEntry(draft, entry, next));
-    done(entry ? "Transaction updated" : "Cash entry saved");
-  }, { after: entry ? action("Delete", "delete-entry", "quiet danger-text", entry.id) : "" });
+    done("Transaction updated");
+  }, { after: action("Delete", "delete-entry", "quiet danger-text", entry.id) });
+  wireRouting(form, entry.direction);
 }
 
 function transfer(entry) {
@@ -516,20 +676,58 @@ function transfer(entry) {
 }
 
 function editPartition(partition) {
-  openDialog(partition ? "Rename partition" : "New partition",
-    `<label>Name<input name="name" maxlength="40" placeholder="e.g. Emergency fund" value="${escape(partition?.name)}" required></label>`,
-    partition ? "Save name" : "Create partition", async data => {
+  const form = openDialog(partition ? "Edit partition" : "New partition", `
+    <label>Name<input name="name" maxlength="40" placeholder="e.g. Emergency fund" value="${escape(partition?.name)}" required></label>
+    <div class="partition-setting">
+      <label class="check-label"><input name="use-target" type="checkbox" ${partition?.target ? "checked" : ""}>Savings target</label>
+      <fieldset data-partition-setting="use-target" aria-label="Savings target" ${partition?.target ? "" : "hidden disabled"}>
+        ${amountField(partition?.target, "Target amount in EGP", "target")}
+      </fieldset>
+    </div>
+    <div class="partition-setting">
+      <label class="check-label"><input name="use-thresholds" type="checkbox" ${partition?.thresholds ? "checked" : ""}>Budget thresholds</label>
+      <fieldset data-partition-setting="use-thresholds" aria-label="Budget thresholds" ${partition?.thresholds ? "" : "hidden disabled"}>
+        <div class="form-grid">
+          ${amountField(partition?.thresholds?.low, "Okay from (EGP)", "threshold-low")}
+          ${amountField(partition?.thresholds?.comfortable, "Free to spend from (EGP)", "threshold-comfortable")}
+        </div>
+        <p class="field-note">Balances below the first amount show Low on budget.</p>
+      </fieldset>
+    </div>`,
+    partition ? "Save changes" : "Create partition", async data => {
       const name = data.get("name").trim();
       if (!name) throw new Error("Enter a name for this partition.");
+      const target = data.has("use-target") ? amountInPiastres(data.get("target")) : undefined;
+      if (target === null) throw new Error("Enter a positive savings target with up to two decimal places.");
+      let thresholds;
+      if (data.has("use-thresholds")) {
+        const low = amountInPiastres(data.get("threshold-low"), { allowZero: true });
+        const comfortable = amountInPiastres(data.get("threshold-comfortable"));
+        if (low === null || comfortable === null || low >= comfortable) {
+          throw new Error("Enter a Free to spend amount above the Okay amount. Okay can start at zero.");
+        }
+        thresholds = { low, comfortable };
+      }
       await commit(draft => {
         if (draft.partitions.some(p => !p.archived && p.id !== partition?.id && p.name.toLowerCase() === name.toLowerCase())) {
           throw new Error("A partition already uses that name.");
         }
-        if (partition) draft.partitions.find(p => p.id === partition.id).name = name;
-        else draft.partitions.push({ id: uid(), name, archived: false });
+        const changed = partition ? draft.partitions.find(p => p.id === partition.id) : { id: uid(), archived: false };
+        changed.name = name;
+        if (target === undefined) delete changed.target;
+        else changed.target = target;
+        if (thresholds === undefined) delete changed.thresholds;
+        else changed.thresholds = thresholds;
+        if (!partition) draft.partitions.push(changed);
       });
-      done(partition ? "Partition renamed" : "Partition created");
+      done(partition ? "Partition updated" : "Partition created");
     }, { after: partition && partition.id !== "main" ? action("Delete", "delete-partition", "quiet danger-text", partition.id) : "" });
+  for (const section of form.querySelectorAll("[data-partition-setting]")) {
+    const toggle = form.elements.namedItem(section.dataset.partitionSetting);
+    toggle.addEventListener("change", () => {
+      section.hidden = section.disabled = !toggle.checked;
+    });
+  }
 }
 
 function deletePartition(partition) {
@@ -542,7 +740,8 @@ function deletePartition(partition) {
     "Delete partition", async () => {
       await commit(draft => {
         const index = draft.partitions.findIndex(p => p.id === partition.id);
-        if (draft.entries.some(e => e.partition === partition.id || e.destination === partition.id)) {
+        if (draft.entries.some(e => e.partition === partition.id || e.destination === partition.id
+          || e.allocations?.some(share => share.partition === partition.id))) {
           draft.partitions[index].archived = true;
         } else draft.partitions.splice(index, 1);
       });
@@ -618,6 +817,7 @@ function reviewItem(item) {
     done(intent === "link" ? "Messages linked to the existing payment" : "Payment confirmed");
   }, { after: action("Discard", "discard", "quiet danger-text", item.id)
       + (item.messages.length > 1 ? action("Split", "split", "quiet", item.id) : "") });
+  wireRouting(form, props.direction);
   showDuplicates(form, paymentCandidates(ledger, item, props));
   form.addEventListener("change", event => {
     if (!["amount", "direction", "source", "date"].includes(event.target.name)) return;
@@ -700,7 +900,8 @@ const commands = {
   close: () => dialog.close(),
   "gate-restore": () => showGate(true),
   "gate-setup": () => showGate(),
-  cash: () => editEntry(),
+  "add-money": () => quickEntry("in"),
+  "spend-money": () => quickEntry("out"),
   "edit-entry": id => editEntry(ledger.entries.find(entry => entry.id === id)),
   "delete-entry": id => deleteEntry(ledger.entries.find(entry => entry.id === id)),
   "clear-filters": () => { filters = {}; render(); main.focus({ preventScroll: true }); },
@@ -773,7 +974,7 @@ window.addEventListener("pagehide", lock);
 
 async function prepareOffline() {
   if (!navigator.serviceWorker) throw new Error("Offline storage is unavailable");
-  await navigator.serviceWorker.register("./sw.js");
+  await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
   await navigator.serviceWorker.ready;
   ready = true;
   const status = document.querySelector("#offline-status");

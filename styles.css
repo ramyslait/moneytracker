@@ -97,6 +97,16 @@ nav { display: grid; gap: 5px; margin-top: 44px; }
 .partition-link:hover, .entry:hover { background: #f4f7ef; }
 .partition-name, .entry-text { min-width: 0; flex: 1; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .partition-name small, .entry-text small { font-size: .79rem; line-height: 1.3; }
+.partition-name .budget-status { font-weight: 600; }
+.partition-name .budget-low { color: #9b4346; }
+.partition-name .budget-okay { color: #80601b; }
+.partition-name .budget-free { color: #32664e; }
+.partition-name .goal-summary { margin-top: 3px; }
+.goal-track {
+  width: min(100%, 230px); height: 4px; overflow: hidden;
+  background: #e8ede2; border-radius: 20px;
+}
+.goal-track > span { display: block; height: 100%; background: #719d81; border-radius: inherit; }
 .partition-amount, .entry-amount { flex-shrink: 1; font-size: .89rem; text-align: end; }
 .swatch { flex: 0 0 11px; height: 11px; border: 1px solid #173c2d25; border-radius: 4px; background: var(--swatch); }
 .reorder { flex: none; display: flex; gap: 3px; }
@@ -154,6 +164,20 @@ dialog::backdrop { background: #152d24a8; }
 .close-button { font-size: 1.35rem; }
 .dialog-actions { justify-content: flex-end; margin-top: 5px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.allocation-box, .partition-setting fieldset {
+  min-inline-size: 0; margin: 0; border: 0; padding: 0;
+}
+.allocation-box {
+  display: grid; gap: 12px; padding: 12px; background: #f0f3ea; border-radius: 11px;
+}
+.allocation-rows { display: grid; gap: 10px; }
+.allocation-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr) auto; gap: 8px; align-items: end; }
+.allocation-row .icon-button { height: 45px; font-size: 1.2rem; }
+.allocation-box > .button { justify-self: start; }
+.allocation-remainder { color: #285444; font-weight: 650; font-size: .9rem; overflow-wrap: anywhere; }
+.allocation-remainder.over-allocated { color: #9b4346; }
+.partition-setting { border-top: 1px solid var(--line); padding-top: 4px; }
+.partition-setting .field-note { margin-top: 8px; }
 .info, .message-details { background: #f0f3e9; padding: 10px 12px; border-radius: 9px; color: #3e5247; font-size: .87rem; }
 .message-details summary { cursor: pointer; padding: 3px 0; font-weight: 680; }
 .message { margin-top: 8px; border-top: 1px solid #d7e0d2; padding-top: 7px; }
@@ -208,6 +232,7 @@ dialog::backdrop { background: #152d24a8; }
   .partition-name, .entry-text { font-size: .9rem; }
   .partition-name small, .entry-text small { font-size: .72rem; }
   .reorder .icon-button { width: 33px; }
+  .allocation-row .icon-button { width: 38px; }
   dialog { padding: 15px; }
 }
 @media (max-height: 500px) {
